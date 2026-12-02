@@ -6,6 +6,15 @@ const config = {
   preprocess: vitePreprocess(),
   kit: {
     adapter: adapter(),
+    typescript: {
+      config(config) {
+        config.exclude.push(
+          "../src/lib/rivetkit-svelte/tests/**",
+          "../src/lib/rivetkit-svelte/vitest.config.ts",
+        );
+        return config;
+      },
+    },
   },
 };
 

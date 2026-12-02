@@ -5,8 +5,7 @@
 <script lang="ts">
   import { page } from "$app/state";
   import { onMount, untrack } from "svelte";
-  import { getRivetContext } from "@rivetkit/svelte";
-  import type { registry } from "$lib/actors/registry";
+  import { rivetContext } from "$lib/rivet-context";
   import RaceScene from "$lib/racing/components/RaceScene.svelte";
   import Minimap from "$lib/racing/components/Minimap.svelte";
   import { RaceStore } from "$lib/racing/race-store.svelte";
@@ -117,8 +116,8 @@
 
   // Lobby handle (used only to verify a bare-link room exists before connecting
   // — querying the lobby does NOT spawn the race room actor). Available because
-  // setupRivetKit runs in the root layout.
-  const { useActor } = getRivetContext<typeof registry>();
+  // rivetContext.setup runs in the root layout.
+  const { useActor } = rivetContext.get();
   const lobby = useActor({ name: "lobby", key: ["main"] }) as ReturnType<
     typeof useActor
   > & { listRooms(): Promise<{ id: string }[]> };

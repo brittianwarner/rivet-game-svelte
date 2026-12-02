@@ -1,9 +1,8 @@
 <script lang="ts">
-	import { setupRivetKit } from "@rivetkit/svelte";
-	import type { registry } from "$lib/actors/registry";
+	import { rivetContext } from "$lib/rivet-context";
 	import "../app.css";
 
-	setupRivetKit<typeof registry>(`${window.location.origin}/api/rivet`);
+	rivetContext.setup(`${window.location.origin}/api/rivet`);
 
 	let { children } = $props();
 </script>

@@ -6,9 +6,8 @@
  */
 
 import { goto } from "$app/navigation";
-import { getRivetContext } from "@rivetkit/svelte";
+import { rivetContext } from "$lib/rivet-context.js";
 import { useThrottle } from "runed";
-import type { registry } from "$lib/actors/registry.js";
 import { GameStore } from "./game-store.svelte.js";
 import type { GameRoomControls } from "./context.js";
 import {
@@ -35,7 +34,7 @@ interface GameRoomActions {
 
 export function useGameRoom(opts: UseGameRoomOptions): GameRoomControls {
   const { roomId, playerName, store } = opts;
-  const { useActor } = getRivetContext<typeof registry>();
+  const { useActor } = rivetContext.get();
 
   const room = useActor(() => ({
     name: "gameRoom" as const,

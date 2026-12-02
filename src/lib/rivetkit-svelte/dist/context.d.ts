@@ -3,82 +3,21 @@
  * component tree.
  *
  * Follows the type-safe context pattern established by runed and bits-ui.
+ * Uses Svelte 5.57+'s native 3-tuple `[get, set, has]` from `createContext()`
+ * when available, with an automatic fallback to a marker Symbol for Svelte
+ * 5.55–5.56.
  *
  * @module
  */
-import type { AnyActorRegistry, CreateRivetKitOptions } from "@rivetkit/framework-base";
-import { type RivetKit, createClient } from "./rivetkit.svelte.js";
+import type { AnyActorRegistry } from "./internal/framework-base.js";
+import { type RivetKit, type SvelteRivetKitOptions, createClient } from "./rivetkit.svelte.js";
 import type { Client } from "rivetkit/client";
-/**
- * Store a RivetKit instance in Svelte context.
- *
- * Must be called during component initialization (inside `<script>`).
- * Typically called once in a root layout component.
- *
- * @param rivet - The RivetKit instance from `createRivetKit()` or `createRivetKitWithClient()`.
- * @returns The same instance (for chaining convenience).
- */
-export declare function setRivetContext<Registry extends AnyActorRegistry>(rivet: RivetKit<Registry>): RivetKit<Registry>;
-/**
- * Retrieve the RivetKit instance from Svelte context.
- *
- * Must be called during component initialization (inside `<script>`).
- *
- * @throws {Error} If no RivetKit instance was set by a parent component.
- * @returns The RivetKit instance with typed `useActor` and `createReactiveActor`.
- */
-export declare function getRivetContext<Registry extends AnyActorRegistry>(): RivetKit<Registry>;
-/**
- * Check whether a RivetKit instance exists in the current Svelte context.
- *
- * Useful for components that should conditionally connect to actors
- * only when RivetKit is available.
- *
- * Must be called during component initialization (inside `<script>`).
- *
- * @returns `true` if a parent component set a RivetKit context.
- */
-export declare function hasRivetContext(): boolean;
-/**
- * One-call convenience: create a RivetKit instance and set it in Svelte context.
- *
- * Must be called during component initialization (inside `<script>`).
- * Combines `createRivetKit()` + `setRivetContext()` into a single call.
- *
- * @param clientInput - Endpoint URL or client config passed to `createClient()`.
- * @param opts - Optional hash function override.
- * @returns The RivetKit instance (also stored in context).
- *
- * @example
- * ```svelte
- * <!-- +layout.svelte -->
- * <script lang="ts">
- *   import { setupRivetKit } from '@rivetkit/svelte';
- *   setupRivetKit<AppRegistry>('http://localhost:3000');
- * </script>
- * ```
- */
-export declare function setupRivetKit<Registry extends AnyActorRegistry>(clientInput?: Parameters<typeof createClient<Registry>>[0], opts?: CreateRivetKitOptions<Registry>): RivetKit<Registry>;
-/**
- * One-call convenience: wrap an existing client and set it in Svelte context.
- *
- * Must be called during component initialization (inside `<script>`).
- * Combines `createRivetKitWithClient()` + `setRivetContext()` into a single call.
- *
- * @param client - An existing rivetkit `Client` instance.
- * @param opts - Optional hash function override.
- * @returns The RivetKit instance (also stored in context).
- *
- * @example
- * ```svelte
- * <!-- +layout.svelte -->
- * <script lang="ts">
- *   import { createClient } from 'rivetkit/client';
- *   import { setupRivetKitWithClient } from '@rivetkit/svelte';
- *   const client = createClient<AppRegistry>('http://localhost:3000');
- *   setupRivetKitWithClient<AppRegistry>(client);
- * </script>
- * ```
- */
-export declare function setupRivetKitWithClient<Registry extends AnyActorRegistry>(client: Client<Registry>, opts?: CreateRivetKitOptions<Registry>): RivetKit<Registry>;
+export interface RivetContext<Registry extends AnyActorRegistry> {
+    set(rivet: RivetKit<Registry>): RivetKit<Registry>;
+    get(): RivetKit<Registry>;
+    has(): boolean;
+    setup(clientInput?: Parameters<typeof createClient<Registry>>[0], opts?: SvelteRivetKitOptions<Registry>): RivetKit<Registry>;
+    setupWithClient(client: Client<Registry>, opts?: SvelteRivetKitOptions<Registry>): RivetKit<Registry>;
+}
+export declare function createRivetContext<Registry extends AnyActorRegistry>(name?: string): RivetContext<Registry>;
 //# sourceMappingURL=context.d.ts.map
