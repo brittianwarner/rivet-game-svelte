@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { goto } from "$app/navigation";
-	import { getRivetContext } from "@rivetkit/svelte";
-	import type { registry } from "$lib/actors/registry";
+	import { rivetContext } from "$lib/rivet-context";
 	import type { RoomSummary, CreateRoomResult } from "$lib/game/types";
 
 	interface LobbyActions {
@@ -10,7 +9,7 @@
 		findOrCreateRoom(): Promise<CreateRoomResult>;
 	}
 
-	const { useActor } = getRivetContext<typeof registry>();
+	const { useActor } = rivetContext.get();
 	const lobby = useActor({ name: "lobby", key: ["main"] }) as ReturnType<typeof useActor> & LobbyActions;
 
 	let rooms = $state<RoomSummary[]>([]);

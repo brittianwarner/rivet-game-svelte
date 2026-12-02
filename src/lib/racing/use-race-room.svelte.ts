@@ -7,9 +7,8 @@
  */
 
 import { goto } from "$app/navigation";
-import { getRivetContext } from "@rivetkit/svelte";
+import { rivetContext } from "$lib/rivet-context.js";
 import { useThrottle } from "runed";
-import type { registry } from "$lib/actors/registry.js";
 import { RaceStore } from "./race-store.svelte.js";
 import { getSoundManager } from "./sound-manager.svelte.js";
 import type { RaceRoomControls } from "./context.js";
@@ -98,7 +97,7 @@ interface RaceRoomActions {
 
 export function useRaceRoom(opts: UseRaceRoomOptions): RaceRoomControlsWithTouch {
   const { roomId, playerName, carId, store, roomSettings, roomName } = opts;
-  const { useActor } = getRivetContext<typeof registry>();
+  const { useActor } = rivetContext.get();
 
   // ---------------------------------------------------------------------------
   // Touch input arbiter — written by the mobile HUD, merged by RaceInput

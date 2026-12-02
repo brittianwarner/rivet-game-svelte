@@ -1,265 +1,68 @@
-# `@rivetkit/svelte`
+# @rivetkit/svelte
 
-Official Svelte 5 adapter for RivetKit actors, developed locally inside this repo and used by the `Rivet Kart` app.
+**Parent:** [Root](../../AGENTS.md)
 
----
+Svelte 5 adapter for RivetKit actors: a small ref-counted framework bridge with Svelte-first ergonomics for app-owned typed context, shared clients and reactive actor handles. Consumed by `apps/web` and external SvelteKit apps. The public surface is `src/lib/index.ts`; versions and peer ranges are in `package.json`. The README holds the user-facing API tour.
 
-## Workspace
+## Map
 
-| Field | Value |
-| --- | --- |
-| Package | `@rivetkit/svelte` |
-| Location | `src/lib/rivetkit-svelte` |
-| Scripts | `build`, `check-types` |
-| Depends on | `@rivetkit/framework-base`, `rivetkit`, `esm-env` |
-| Peer dependency | `svelte` `^5.0.0` |
-| Test tooling | `vitest` via `@rivetkit/svelte/testing` |
-| Used by | the root SvelteKit app in this repo |
+- `src/lib/internal/framework-base.ts`: the ref-counted connection bridge (getParams forwarding, parked backoff).
+- `src/lib/rivetkit.svelte.ts`: `useActor`, `createReactiveActor`, action middleware, `warmUp`, `preConnect`. `shared.svelte.ts`: `createSharedRivetKit`, `withActorParams`, `createReactiveConnection`. `context.ts`: `createRivetContext`. `connection-inspector.svelte.ts`, `connection-health.svelte.ts`, `errors.ts`.
+- Web wiring: `apps/web/src/lib/client/actor-client.ts` (see [apps/web AGENTS.md](../../apps/web/AGENTS.md) and `.claude/rules/view-models.md`). Architecture note: [Real-Time Architecture](../../docs/architecture/Real-Time%20Architecture.md).
 
----
+## Commands
 
-## Package Purpose
-
-This package provides the Svelte-side integration layer for Rivet actors:
-
-- create or inject a RivetKit client
-- store it in Svelte context
-- connect to actors with reactive lifecycle management
-- expose actor actions directly through Proxy forwarding
-- offer test helpers for rune-based code
-
-In this repo it powers:
-
-- `src/routes/+layout.svelte` via `setupRivetKit()`
-- lobby connections in `src/routes/race/+page.svelte`
-- room connections in `src/lib/racing/use-race-room.svelte.ts`
-
----
-
-## Source Layout
-
-```text
-src/lib/rivetkit-svelte/
-├── package.json
-├── README.md
-├── AGENTS.md
-└── src/lib/
-    ├── index.ts
-    ├── context.ts
-    ├── rivetkit.svelte.ts
-    ├── internal/
-    │   ├── index.ts
-    │   ├── extract.ts
-    │   └── types.ts
-    └── testing/
-        ├── index.ts
-        └── test-helpers.svelte.ts
+```bash
+bun run --filter @rivetkit/svelte check-types
+bun run --filter @rivetkit/svelte test     # runs compiled Svelte 5 `client` + `ssr` Vitest projects
+bun run --filter @rivetkit/svelte build    # when public exports or declarations change
+bun run --filter @rivetkit/svelte bench    # comparative microbenchmarks only
 ```
 
----
+Also typecheck `apps/web` and any other in-repo Svelte consumer when the package surface or inferred types change. Tests run under `vitest.config.ts` with `@sveltejs/vite-plugin-svelte` across two projects: `client` (`jsdom`, `conditions: ["browser"]`) and `ssr` (`node`, server Svelte runtime). Rune-bearing test files use the `.svelte.test.ts` suffix so Svelte 5 compiles runes directly (no `runes-shim.ts`). `soak-leak.svelte.test.ts` runs a deterministic 2,000-cycle leak gate asserting zero leaked sockets, listeners, or timers. TypeScript stays on 6.x because Svelte checking consumes the JavaScript compiler API that TypeScript 7 replaces; keep `svelte-check` for template diagnostics. Benchmarks run via `vitest.bench.config.ts` (`environment: "node"`, `conditions: ["browser"]`, client-compiled Svelte 5 runes, real `framework-base` + fake driver fixtures, and `bench(...).run({ time: 100, warmupTime: 25 })`).
 
-## Public API
+## Framework bridge
 
-### Factory functions
+`framework-base.ts` is derived from Apache-2.0 `@rivetkit/framework-base`; standalone installs do not depend on Layerr root patches. Its reactivity core is a minimal imperative observable (a `Map` of per-actor entries with listener sets), not Svelte collections: reads from `SvelteMap` or `createSubscriber` would re-run the `useActor()` effect on every framework push, while a push must reach `applyState` and the `$state` slots without re-running it. Use `createSubscriber` only where a reactive read is wanted (the inspector's `revision`, `snapshot()`, and `connectedCount()`). Authoritative Phase 0 lifecycle & retry invariants:
 
-- `createRivetKit<Registry>(endpoint?, opts?)`
-- `createRivetKitWithClient<Registry>(client, opts?)`
+1. Per-mount `ActorOwner` registration & `getParams` forwarding: `mount(initialOpts?)` returns `{ ownerId, unmount, updateOwner, reconnect }` and rejects stale evicted entries (`cache.get(key) !== entry`) before mutating `owners`. Shared `entry.state.opts` stores only addressing/creation dial config — `getParams`, `onConnectionError`, and `params` live exclusively on active `ActorOwner` leases (never passed as static `params` onto the SDK handle) so unmounting one owner never pins its closures or credentials while another owner keeps the entry alive. `createConnection` fences dial ownership immediately after `getParams()` and `handle.connect()` (before mutating retry state or publishing `dialedConn`) and fences handler registration and `entry.connectionCleanup` assignment against `(connGen, connection)` ownership so re-entrant `reconnect()` during synchronous `getParams()`, publish, or synchronous status registration never clobbers the replacement socket. The forwarding `getParams` resolver is installed unconditionally on first dial (bound to `dialGen`), selects the latest-registered enabled owner (LIFO), removes closures on unmount, and fences both fulfilled and rejected mints via `(dialGen, credSelectionRev)` across `MAX_MINT_ATTEMPTS = 3` (throwing `ACTOR_CREDENTIAL_SUPERSEDED` on exhaustion).
+2. Authoritative retry/park reducer (`retryMode: "active" | "backoff" | "stopped"`, `parkReason`, `attemptError`, `retryAfterUntilMs`): consumes optional vendored `Symbol.for("@rivetkit/svelte.connHooks")` when present (proxy-safe on `createActorConnProxy`), isolates `attemptError` from diagnostic `error` (standalone connected error frames never poison retry classification), applies strict error precedence (`actor.destroyed` > `auth.forbidden` > `auth.invalid_token|token_expired`), defaults `onAccessDenied` to `"backoff"` (supporting explicit `"stop"`), enforces 32-bit-safe chunked deadline waits (`MAX_TIMEOUT_CHUNK_MS`), and resets backoff/flap counters only after `PARKED_RESET_STABILITY_MS` (`15_000 ms`) of sustained `connected` dwell (with `FLAP_GUARD_THRESHOLD = 3`; `0` disables flap counting only while stability reset still runs).
+3. Distinct zero-owner grace vs all-owners-disabled transitions: `owners.size === 0` retains live sockets (and native `retry_after_ms` waits) through `setTimeout(0)` eviction; all-owners-disabled immediately disposes active sockets while preserving `stopped`, `backoff`, and `earliestRetryAtMs`. Disabled same-tick remount during grace immediately disposes retained sockets. Explicit `reconnect()` is bound to a live enabled owner (no `enabled` toggle) and works on both `createReactiveActor` and `useActor`.
+4. Private cache identity vs opaque `diagnosticId`: private cache keys always prefix the concrete addressing tuple (`["id", name, actorId]` for `client.getForId`, or `["key", name, key, noCreate]` for keyed lookups) independently of custom hashers. Public `actor.hash` and `ConnectionInspectorSample.hash` expose wrapper-namespaced opaque `rk_<wrapperId>:e<seq>` IDs (and `ownerId` `rk_<wrapperId>:o<seq>`), so params/tokens never leak into diagnostics and shared inspectors never collide across wrappers.
+5. Tracked detached closes & terminal `RivetKit.dispose()`: every detached `conn.dispose()` is tracked in `pendingDisposals` with an immediate rejection observer, and `createConnection` registers an in-progress dial barrier in `pendingDisposals` before entering `handle.connect()` (settled only after the dial exits and any superseded/failed `dialedConn.dispose()` settles). `RivetKit.dispose()` synchronously retires the wrapper, memoizes its promise, settles pre-mount/post-mount `whenConnected()` waiters with `false`, releases all active leases, drains any disposals added while awaiting within `timeoutMs = 2_000`, and both `createReactiveActor.mount()` and `useActor` detect synchronous re-entrant disposal during initial `getParams()`/`connect()` and immediately release the lease without publishing live state.
 
-Both return an object exposing:
+`framework-base-real-client.test.ts` runs the bridge over the real vendored client with a scripted `WebSocket` (including `SubscriptionRequest` `1011 auth.forbidden` refusal, delayed scheduling-error lookups, `2^31` ms chunking, and fenced token refreshes). When the vendored `rivetkit` is rebuilt, run both its `build` and `build:browser`; apps/web resolves the `browser` export condition.
 
-- `useActor`
-- `createReactiveActor`
+## Rules
 
-### Context helpers
+- Apps own their context instance (`createRivetContext()`) and their raw client; there is no package-global default context. Wrap a shared client once with `createSharedRivetKit()`.
+- Auth stays outside the package. `withActorParams()` merges token, org and session params so Better Auth and Layerr token refresh never enter the adapter.
+- `createReactiveActor()` uses closure-based `$state`, not class-field state: class-field runes compile to private fields, which do not work through a `Proxy`. The action proxy is recursive, cached per consumer, referentially stable across reconnects, resolves the live socket at call time, and returns `undefined` for `then` so it is never assimilated as a Promise. `dispose`, `toJSON` and `Object.prototype` names never send an RPC; raw `ActorConnRaw` members (`on`, `send`, `onError`, `ready`, ...) read from the live connection and are never dispatched as actions.
+- `useActor()` is component-initialization only; `$effect` is its browser-only lifecycle boundary, so it is SSR-safe. `createReactiveActor()` can be constructed during SSR, but `mount()` belongs in a browser lifecycle. `warmUp` and `preConnect` no-op on the server (`BROWSER` from `esm-env`).
+- Hot-path action dispatch keeps non-reactive mirrors of connection status, pending count, last action/error, connection hash and `hasEverConnected`, so a proxied call inside an `$effect` does not subscribe it to mutation state and framework pushes cannot become `useActor()` dependencies. Do not replace the mirrors with reads of the `$state`. `isConnected` (in `rivetkit.svelte.ts` and `shared.svelte.ts`), `isMutating`, and `connection-health.svelte.ts` scalar selectors (`status`, `connected`, `total`) are backed by memoized `$derived`s so non-connected status churn and error-only updates do not re-trigger unrelated downstream effects. `commitState` uses a `commitDepth`/`commitVersion` re-entrancy guard with a single-listener fast path (`F22`, `F26`), both the default action proxy (without `actionDefaults`) and untimed action middleware reuse one lazily-allocated per-owner lifecycle `AbortController` (zero per-call allocations while still scrubbing queued SDK frames on detach/disposal, allocating a per-call controller linked to the lifecycle signal only when a timeout is configured), and `connection-inspector.svelte.ts` avoids array/object allocations on string-only keys and no-op reports.
+- `dispose()` releases refs, unsubscribes, cancels waiters, clears listeners, detaches the connection and handle, and resets identity-scoped state. `onEvent()` rebinds listeners when the connection changes.
+- `reconnect()` forces a brand-new connection even when the current one is a half-open zombie still reporting `connected` (NAT or load-balancer cull). Bound to a live enabled owner lease (no `enabled` toggle), it resets retry/park counters and deadlines, re-runs `getParams` for a fresh token, and rebinds `onEvent()` listeners; custom hashes see options without the lifecycle-only `enabled`. `dispose()` plus `mount()` cannot replace a zombie.
+- `createReactiveConnection` takes raw `handle.connect()` sources. Type its binding as `ActorConn<AnyActorDefinition>` and cast `conn.on` to an event-subscribe function before calling (Rivet's generic inference types `on` as an action returning `never`); never route event subscriptions through action calls. `disconnect()` keeps event registrations for reconnect, and `dispose()` is its reusable alias, which is published behaviour: do not make it terminal without a semver-breaking release. Both settle waiters and detach reactive state before awaiting transport teardown, and concurrent calls share one close promise so a slow or rejected close never leaves a stale connection reusable.
+- The connection inspector is off unless `SvelteRivetKitOptions.connectionInspector` is `true`, so `applyState` stays a no-op in production. It lists distinct sockets (keyed by framework hash; owners of the same hash share a row) opened by `useActor`, `createReactiveActor` and `preConnect`, never `warmUp` or `createReactiveConnection`. Snapshots hold `name`, `key`, `hash`, `connStatus`, `hasConnection` only, never params, tokens or payloads.
 
-- `setupRivetKit<Registry>(endpoint?, opts?)`
-- `setupRivetKitWithClient<Registry>(client, opts?)`
-- `setRivetContext(rivet)`
-- `getRivetContext()`
-- `hasRivetContext()`
+## Action middleware (`actionDefaults`)
 
-### Actor composables
+`useActor`, `createReactiveActor` and `SvelteRivetKitOptions` accept `actionDefaults`; client-level values shallow-merge with actor-level ones and the actor wins. Every proxied call flows through one interceptor: pending counters and `isMutating` first (including the initial connection wait), connection guard, timeout race, then success or error capture. The counters are cleared before observer callbacks run, so a throwing callback cannot strand state.
 
-- `useActor<ActorName>(opts: MaybeGetter<ActorOptions>)`
-- `createReactiveActor<ActorName>(opts)`
+- Defaults are `throwOnError: false` (errors land in `lastActionError` and the call resolves `undefined`) and a configurable timeout (`timeout`, finite positive `timeoutByAction` overrides). Callback failures always settle the counters and reject the returned promise, regardless of `throwOnError`. Concurrent settlements update latest-error state only when they own the newest invocation.
+- A timeout or disposal aborts only local transport waiters, never server execution. The adapter forwards an `AbortSignal` through the raw `connection.action({ name, args, signal })` and aborts it only when it gives up on a call; this is why the `rivetkit` peer range requires a build whose `conn.action` accepts `signal`. Do not add a handle-level `signal` to actor options: RivetKit treats it as the connection's lifetime signal.
+- Guard: it checks both the connection object and `connStatus`; a stale object with `connStatus !== "connected"` is unavailable. `idle` or `connecting` waits for `whenConnected` (capped at 30 s) and then dispatches, so first-paint actions after a token mint do not die on `ACTOR_NOT_YET_CONNECTED`; one timeout deadline covers readiness plus dispatch. A lost socket fails at once with `ACTOR_DISCONNECTED`. A parked connection (`idle` with `error` set) fails at once with `ACTOR_CONNECT_FAILED` with the open error as `cause`, and an action already waiting fails the moment the connection parks. Public `whenConnected()` keeps waiting through a park, because the bridge re-creates the connection.
+- Guard errors never carry a `group` / `code` pair, because apps/web treats that shape as an actor answer. They carry the codes above so ViewModels can tell retryable startup from a lost connection without parsing messages.
+- Disposal or a true reactive `useActor()` identity change cancels a pending initial-connection wait through the same failure policy (`throwOnError: false` resolves `undefined`, `true` rejects). A same-hash options or token refresh keeps current state and the waiter.
+- Error helpers (`isActorError`, `actorErrorCode`, `actorErrorMessage`, `getActionError`) let ViewModels branch on a failed action's code without importing `rivetkit/client`; the ViewModel-side pattern is in `.claude/rules/error-handling.md`.
 
-### Utilities and types
+## Warming
 
-- `extract(maybeGetter)`
-- `Getter<T>`
-- `MaybeGetter<T>`
-- `ActorState`
-- `ReactiveActorHandle`
-- `RivetKit`
+`warmUp` (cheap: HTTP resolve, no WebSocket) and `preConnect` (heavy: opens a socket) are the two warming tiers. Do not call this "prefetch", which is reserved for SvelteKit route preloading.
 
-### Testing subpath
+- `warmUp` resolves through the raw client (`getOrCreate(key, opts).resolve()`, or `get(key).resolve()` with `noCreate: true`), forwards `createWithInput` and `createInRegion` (which affects new actors only), dedupes concurrent resolves by a length-prefixed key of name, key, `noCreate`, region and input, clears the key after success or failure so a later hover can wake an actor that slept, and swallows errors. `preloadActor` is a deprecated alias.
+- `preConnect` opens a real socket via `createReactiveActor(opts).mount()`. The caller owns the lifecycle and must call `dispose()` or the socket leaks. Use it for high-intent moments only; broad hover uses `warmUp`.
 
-- `@rivetkit/svelte/testing`
-- `testWithEffect(name, fn)`
-- `effectRootScope(fn)`
+## apps/web composition
 
----
-
-## How It Works
-
-### `useActor`
-
-Best for component scripts.
-
-- accepts a static actor config or a reactive getter
-- mounts automatically inside `$effect`
-- keeps connection state in Svelte 5 `$state`
-- re-subscribes when getter dependencies change
-- exposes actor methods directly on the returned object
-
-### `createReactiveActor`
-
-Best for modules, classes, or view-model style composition.
-
-- safe to create outside components
-- manual lifecycle via `mount()` and `dispose()`
-- event handlers return unsubscribe functions
-- also forwards actor methods directly through a Proxy
-
----
-
-## Key Design Decisions
-
-### `MaybeGetter` support
-
-`useActor` accepts either:
-
-- a plain config object
-- a getter function returning the config
-
-That allows patterns like:
-
-```ts
-const room = useActor(() => ({
-  name: "raceRoom" as const,
-  key: [roomId],
-  params: { playerName, carVariant },
-}));
-```
-
-### Proxy-forwarded actor methods
-
-Both APIs forward unknown properties to the live actor connection, so consumers can call:
-
-```ts
-await room.getJoinState();
-await room.readyUp();
-await room.voteRematch();
-```
-
-instead of reaching through `room.connection`.
-
-### Closure-based `$state` for reactive actors
-
-`createReactiveActor` uses closure state rather than `$state` class fields because Svelte 5 compiles class fields to JavaScript private fields, which do not mix cleanly with `Proxy`.
-
-### SSR behavior
-
-`useActor` is safe in SvelteKit because `$effect` only runs in the browser. During SSR, reactive actor state stays in its idle defaults.
-
----
-
-## Integration In This Repo
-
-### Root layout
-
-`src/routes/+layout.svelte`
-
-```svelte
-<script lang="ts">
-  import { setupRivetKit } from "@rivetkit/svelte";
-  import type { registry } from "$lib/actors/registry";
-
-  setupRivetKit<typeof registry>(`${window.location.origin}/api/rivet`);
-</script>
-```
-
-### Lobby actor usage
-
-`src/routes/race/+page.svelte`
-
-- gets `useActor` from `getRivetContext<typeof registry>()`
-- connects to `lobby`
-- calls `listRooms()`, `createRoom()`, and `findOrCreateRoom()`
-- reacts to `roomCreated`, `roomUpdated`, and `roomRemoved`
-
-### Race room usage
-
-`src/lib/racing/use-race-room.svelte.ts`
-
-- connects to `raceRoom`
-- syncs with `getJoinState()`
-- listens to snapshots and room events
-- exposes `sendInput()`, `useItem()`, `readyUp()`, `voteRematch()`, and `leave()`
-
----
-
-## Patterns
-
-### Standard app setup
-
-```svelte
-<script lang="ts">
-  import { setupRivetKit } from "@rivetkit/svelte";
-  import type { registry } from "$lib/actors/registry";
-
-  setupRivetKit<typeof registry>(`${window.location.origin}/api/rivet`);
-</script>
-```
-
-### Context lookup
-
-```ts
-const { useActor } = getRivetContext<typeof registry>();
-const lobby = useActor({ name: "lobby", key: ["main"] });
-```
-
-### Reactive actor key
-
-```ts
-const room = useActor(() => ({
-  name: "raceRoom" as const,
-  key: [roomId],
-  params: { playerName, carVariant },
-}));
-```
-
-### View-model composition
-
-```ts
-class RaceRoomViewModel {
-  actor = createReactiveActor<"raceRoom">({
-    name: "raceRoom",
-    key: ["room-123"],
-    params: { playerName: "Racer", carVariant: 0 },
-  });
-}
-```
-
----
-
-## Testing Guidance
-
-Use `@rivetkit/svelte/testing` when testing rune-based logic that relies on `$effect.root`.
-
-Key areas to cover:
-
-- state subscription updates
-- reconnection and event re-binding
-- Proxy method forwarding
-- `MaybeGetter` re-subscription behavior
-- missing-context errors from `getRivetContext()`
-
----
-
-## Related Files
-
-- `src/lib/rivetkit-svelte/README.md`
-- `AGENTS.md`
-- `src/lib/actors/registry.ts`
-- `src/lib/racing/use-race-room.svelte.ts`
+`apps/web/src/lib/client/actor-client.ts` owns the shared raw client (cached per `rivetPublicEndpoint`), the shared wrapper, and `actorIdentityHash()`, a hash that excludes volatile `authToken` params so a token refresh does not fragment one actor into duplicate sockets. The inspector is enabled in dev only. `BaseActorViewModel` consumes it, guards async token resolution with a connect generation so fast mount and unmount cycles leave no unowned socket, and passes `actionDefaults` with a 60-minute timeout, `throwOnError: false` and `guardConnection: true`. ViewModels still call actions through `callAction()` inside effects.

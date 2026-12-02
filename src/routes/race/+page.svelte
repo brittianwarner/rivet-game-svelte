@@ -1,7 +1,6 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
-  import { getRivetContext } from "@rivetkit/svelte";
-  import type { registry } from "$lib/actors/registry";
+  import { rivetContext } from "$lib/rivet-context";
   import {
     RACE_MAX_PLAYERS,
     RACE_LAP_COUNT,
@@ -49,7 +48,7 @@
 
   const TRACKS = listTracks();
 
-  const { useActor } = getRivetContext<typeof registry>();
+  const { useActor } = rivetContext.get();
   const lobby = useActor({ name: "lobby", key: ["main"] }) as ReturnType<typeof useActor> & LobbyActions;
 
   // Synthesized audio engine (singleton, shared with the play page). The mute +

@@ -6,7 +6,8 @@
 -->
 <script lang="ts">
 	import { T } from "@threlte/core";
-	import { ARENA_RADIUS } from "$lib/game/types";
+
+	const ARENA_RADIUS = 10;
 </script>
 
 <!-- Main arena platform -->
